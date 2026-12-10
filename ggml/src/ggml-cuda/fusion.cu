@@ -3330,3 +3330,29 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
         }
     }
 }
+
+void ggml_cuda_sigmoid_q8_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
+    for (int i = 0; i + 1 < cgraph->n_nodes; ++i) {
+        ggml_tensor * sigmoid = cgraph->nodes[i];
+        ggml_tensor * mul = cgraph->nodes[i + 1];
+        if (sigmoid->op != GGML_OP_UNARY || ggml_get_unary_op(sigmoid) != GGML_UNARY_OP_SIGMOID ||
+                mul->op != GGML_OP_MUL || (mul->src[0] != sigmoid && mul->src[1] != sigmoid)) {
+            continue;
+        }
+        mul->extra = nullptr;
+        if (i + 2 >= cgraph->n_nodes || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
+                mul->ne[0] <= 0 || mul->ne[0] % QK8_1 != 0 || mul->ne[0] > 4*4096) {
+            continue;
+        }
+        const ggml_tensor * mm = cgraph->nodes[i + 2];
+        if (mm->op != GGML_OP_MUL_MAT || mm->src[1] != mul || !ggml_is_quantized(mm->src[0]->type)) {
+            continue;
+        }
+
+        const size_t nbytes = GGML_PAD(mul->ne[0], MATRIX_ROW_PADDING)/QK8_1 * sizeof(block_q8_1);
+        // The projection can write a later fused output (e.g. a bias add).
+        ggml_tensor * scratch = params->add_scratch(params->user_data, nbytes, sigmoid, cgraph->nodes[cgraph->n_nodes - 1]);
+        mul->extra = scratch;
+        scratch->extra = mul;
+    }
+}

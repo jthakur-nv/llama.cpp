@@ -1470,6 +1470,10 @@ struct ggml_cuda_stream_context;
 // defined in internal-ops.cuh
 struct ggml_cuda_internal_async;
 
+static inline ggml_tensor * ggml_cuda_sigmoid_q8_scratch(const ggml_tensor * t) {
+    return t->op == GGML_OP_MUL ? (ggml_tensor *) t->extra : nullptr;
+}
+
 struct ggml_backend_cuda_context {
     int device;
     std::string name;

@@ -11,6 +11,18 @@
 static_assert(MATRIX_ROW_PADDING %    CUDA_QUANTIZE_BLOCK_SIZE      == 0, "Risk of out-of-bounds access.");
 static_assert(MATRIX_ROW_PADDING % (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ) == 0, "Risk of out-of-bounds access.");
 
+static __device__ __forceinline__ void ggml_cuda_store_q8_1(block_q8_1 & block, const int lane, const float value) {
+    const float amax = warp_reduce_max<QK8_1>(fabsf(value));
+    const float d = amax / 127.0f;
+    const int8_t q = amax == 0.0f ? 0 : roundf(value / d);
+    const int sum = warp_reduce_sum<QK8_1, true>((int) q);
+
+    block.qs[lane] = q;
+    if (lane == 0) {
+        block.ds = make_half2(d, d * sum);
+    }
+}
+
 // x holds the src1 values, type_src1 is GGML_TYPE_F32 or GGML_TYPE_BF16
 
 void quantize_row_q8_1_cuda(
