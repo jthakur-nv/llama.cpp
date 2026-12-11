@@ -4715,6 +4715,37 @@ struct test_unary_mul : public test_case {
     }
 };
 
+struct test_unary_mul_projection : public test_unary_mul {
+    const ggml_type weight_type;
+    const bool reshape;
+
+    test_unary_mul_projection(ggml_unary_op op, ggml_type weight_type, int64_t tokens,
+            bool swap, bool reshape, std::string layout = "packed")
+        : test_unary_mul(op, GGML_TYPE_F32, reshape ? std::array<int64_t, 4>{128, 32, tokens, 1} :
+                                                   std::array<int64_t, 4>{4096, tokens, 1, 1}, swap, layout),
+          weight_type(weight_type), reshape(reshape) {}
+
+    std::string op_desc(ggml_tensor * t) override {
+        return test_unary_mul::op_desc(t) + "_PROJECTION";
+    }
+
+    std::string vars() override {
+        return test_unary_mul::vars() + "," + VARS_TO_STR2(weight_type, reshape);
+    }
+
+    double max_nmse_err() override { return 5e-4; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * activation = test_unary_mul::build_graph(ctx);
+        if (reshape) {
+            activation = ggml_reshape_2d(ctx, activation, ne[0] * ne[1], ne[2]);
+        }
+        ggml_tensor * weights = ggml_new_tensor_2d(ctx, weight_type, activation->ne[0], 128);
+        ggml_set_name(weights, "weights");
+        return ggml_mul_mat(ctx, weights, activation);
+    }
+};
+
 // GGML_OP_ADD + GGML_OP_UNARY(SILU|SIGMOID|SOFTPLUS) + GGML_OP_MUL with the ADD's bias and
 // the MUL's scale broadcast over dim 0: the delta-net alpha gate, softplus(alpha + dt) * a_coeff.
 struct test_add_unary_mul : public test_case {
@@ -12882,6 +12913,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "strided_dim1"));
             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "packed", "reuse"));
         }
+    }
+
+    for (ggml_unary_op op : { GGML_UNARY_OP_SIGMOID, GGML_UNARY_OP_SILU }) {
+        for (ggml_type weights : { GGML_TYPE_Q4_K, GGML_TYPE_Q8_0 }) {
+            for (int64_t tokens : { 1, 8, 16 }) {
+                for (bool swap : { false, true }) {
+                    for (bool reshape : { false, true }) {
+                        test_cases.emplace_back(new test_unary_mul_projection(op, weights, tokens, swap, reshape));
+                    }
+                }
+            }
+        }
+        test_cases.emplace_back(new test_unary_mul_projection(op, GGML_TYPE_Q4_K, 1, true, true, "pad_other"));
     }
 
     // fused add + unary + mul: the delta-net alpha gate, bias and scale broadcast over dim 0
