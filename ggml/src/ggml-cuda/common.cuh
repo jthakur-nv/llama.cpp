@@ -1470,7 +1470,12 @@ struct ggml_cuda_stream_context;
 // defined in internal-ops.cuh
 struct ggml_cuda_internal_async;
 
-static inline ggml_tensor * ggml_cuda_sigmoid_q8_scratch(const ggml_tensor * t) {
+static inline ggml_tensor * ggml_cuda_unary_mul_q8_scratch(const ggml_tensor * t) {
+    if (t->op == GGML_OP_RESHAPE && t->view_src && t->view_offs == 0 &&
+            ggml_is_contiguous(t) && ggml_nrows(t) == 1 &&
+            ggml_nelements(t) == ggml_nelements(t->view_src)) {
+        t = t->view_src;
+    }
     return t->op == GGML_OP_MUL ? (ggml_tensor *) t->extra : nullptr;
 }
 

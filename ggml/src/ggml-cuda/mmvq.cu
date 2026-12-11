@@ -1680,7 +1680,7 @@ void ggml_cuda_mul_mat_vec_q(
     }
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
-    const ggml_tensor * scratch = ggml_cuda_sigmoid_q8_scratch(src1);
+    const ggml_tensor * scratch = ggml_cuda_unary_mul_q8_scratch(src1);
     const void * packed = ctx.curr_stream_no == 0 && ggml_nrows(src1) == 1 && scratch && scratch->op_params[0]
         ? scratch->data : nullptr;
     ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool());

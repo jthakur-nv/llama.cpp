@@ -721,7 +721,8 @@ void ggml_cuda_op_leaky_relu(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
 
 /* fused unary + mul */
 
-static __global__ void sigmoid_mul_q8_1(const float * gate, const float * other, float * dst, block_q8_1 * q8,
+template <float (*op)(float)>
+static __global__ void unary_mul_q8_1(const float * gate, const float * other, float * dst, block_q8_1 * q8,
                                          const int64_t width, const int64_t padded) {
     ggml_cuda_pdl_lc();
     const int64_t col = int64_t(blockDim.x)*blockIdx.x + threadIdx.x;
@@ -732,7 +733,7 @@ static __global__ void sigmoid_mul_q8_1(const float * gate, const float * other,
     ggml_cuda_pdl_sync();
     float value = 0.0f;
     if (col < width) {
-        value = op_sigmoid(gate[col]) * other[col];
+        value = op(gate[col]) * other[col];
         dst[col] = value;
     }
 
@@ -766,14 +767,15 @@ static void ggml_cuda_op_unary_mul_impl(ggml_backend_cuda_context & ctx, ggml_te
     const int64_t other_stride = other_src->nb[1];
 
     if constexpr (pack_q8) {
-        ggml_tensor * scratch = ggml_cuda_sigmoid_q8_scratch(mul_node);
+        ggml_tensor * scratch = ggml_cuda_unary_mul_q8_scratch(mul_node);
         if (scratch && ctx.curr_stream_no == 0 && mul_node->type == GGML_TYPE_F32 &&
-                ggml_is_contiguous(mul_node) && k == nc) {
-            const int64_t padded = GGML_PAD(nc, MATRIX_ROW_PADDING);
+                ggml_is_contiguous(mul_node) && ggml_is_contiguous(unary_src) && ggml_is_contiguous(other_src) &&
+                k == scratch->op_params[1]) {
+            const int64_t padded = GGML_PAD(k, MATRIX_ROW_PADDING);
             const dim3 blocks((padded + CUDA_QUANTIZE_BLOCK_SIZE - 1) / CUDA_QUANTIZE_BLOCK_SIZE);
             const auto launch_params = ggml_cuda_kernel_launch_params(blocks, CUDA_QUANTIZE_BLOCK_SIZE, 0, stream);
-            ggml_cuda_kernel_launch(sigmoid_mul_q8_1, launch_params, (const float *) unary_src->data,
-                    (const float *) other_src->data, (float *) mul_node->data, (block_q8_1 *) scratch->data, nc, padded);
+            ggml_cuda_kernel_launch(unary_mul_q8_1<op>, launch_params, (const float *) unary_src->data,
+                    (const float *) other_src->data, (float *) mul_node->data, (block_q8_1 *) scratch->data, k, padded);
 
             scratch->op_params[0] = 1;
             return;
@@ -798,7 +800,7 @@ static void ggml_cuda_op_unary_mul_impl(ggml_backend_cuda_context & ctx, ggml_te
 void ggml_cuda_op_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * unary_node, ggml_tensor * mul_node) {
     switch (ggml_get_unary_op(unary_node)) {
         case GGML_UNARY_OP_SILU:
-            ggml_cuda_op_unary_mul_impl<op_silu>(ctx, unary_node, mul_node);
+            ggml_cuda_op_unary_mul_impl<op_silu, true>(ctx, unary_node, mul_node);
             break;
         case GGML_UNARY_OP_SIGMOID:
             ggml_cuda_op_unary_mul_impl<op_sigmoid, true>(ctx, unary_node, mul_node);

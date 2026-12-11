@@ -3331,28 +3331,41 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
     }
 }
 
-void ggml_cuda_sigmoid_q8_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
+void ggml_cuda_unary_mul_q8_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     for (int i = 0; i + 1 < cgraph->n_nodes; ++i) {
-        ggml_tensor * sigmoid = cgraph->nodes[i];
+        ggml_tensor * unary = cgraph->nodes[i];
         ggml_tensor * mul = cgraph->nodes[i + 1];
-        if (sigmoid->op != GGML_OP_UNARY || ggml_get_unary_op(sigmoid) != GGML_UNARY_OP_SIGMOID ||
-                mul->op != GGML_OP_MUL || (mul->src[0] != sigmoid && mul->src[1] != sigmoid)) {
+        if (unary->op != GGML_OP_UNARY ||
+                (ggml_get_unary_op(unary) != GGML_UNARY_OP_SIGMOID && ggml_get_unary_op(unary) != GGML_UNARY_OP_SILU) ||
+                mul->op != GGML_OP_MUL || (mul->src[0] != unary && mul->src[1] != unary)) {
             continue;
         }
         mul->extra = nullptr;
         if (i + 2 >= cgraph->n_nodes || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
-                mul->ne[0] <= 0 || mul->ne[0] % QK8_1 != 0 || mul->ne[0] > 4*4096) {
+                mul->ne[0] <= 0 || mul->ne[0] % QK8_1 != 0) {
             continue;
         }
-        const ggml_tensor * mm = cgraph->nodes[i + 2];
-        if (mm->op != GGML_OP_MUL_MAT || mm->src[1] != mul || !ggml_is_quantized(mm->src[0]->type)) {
+        int consumer = i + 2;
+        const ggml_tensor * input = mul;
+        if (cgraph->nodes[consumer]->op == GGML_OP_RESHAPE &&
+                cgraph->nodes[consumer]->view_src == mul && cgraph->nodes[consumer]->view_offs == 0 &&
+                ggml_is_contiguous(cgraph->nodes[consumer])) {
+            input = cgraph->nodes[consumer++];
+        }
+        if (consumer >= cgraph->n_nodes) {
+            continue;
+        }
+        const ggml_tensor * mm = cgraph->nodes[consumer];
+        if (mm->op != GGML_OP_MUL_MAT || mm->src[1] != input || !ggml_is_quantized(mm->src[0]->type) ||
+                input->ne[0] <= 0 || input->ne[0] > 4*4096 || input->ne[0] % QK8_1 != 0) {
             continue;
         }
 
-        const size_t nbytes = GGML_PAD(mul->ne[0], MATRIX_ROW_PADDING)/QK8_1 * sizeof(block_q8_1);
+        const size_t nbytes = GGML_PAD(input->ne[0], MATRIX_ROW_PADDING)/QK8_1 * sizeof(block_q8_1);
         // The projection can write a later fused output (e.g. a bias add).
-        ggml_tensor * scratch = params->add_scratch(params->user_data, nbytes, sigmoid, cgraph->nodes[cgraph->n_nodes - 1]);
+        ggml_tensor * scratch = params->add_scratch(params->user_data, nbytes, unary, cgraph->nodes[cgraph->n_nodes - 1]);
         mul->extra = scratch;
         scratch->extra = mul;
+        scratch->op_params[1] = input->ne[0];
     }
 }

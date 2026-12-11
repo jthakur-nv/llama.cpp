@@ -3182,8 +3182,8 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
     for (int i = 0; i < cgraph->n_nodes; i++) {
         ggml_cuda_graph::node_properties prop = {};
         memcpy(&prop.node, cgraph->nodes[i], sizeof(ggml_tensor));
-        if (const ggml_tensor * scratch = ggml_cuda_sigmoid_q8_scratch(cgraph->nodes[i])) {
-            prop.sigmoid_q8_data = scratch->data;
+        if (const ggml_tensor * scratch = ggml_cuda_unary_mul_q8_scratch(cgraph->nodes[i])) {
+            prop.unary_mul_q8_data = scratch->data;
         }
 
         for (int j = 0; j < GGML_MAX_SRC; ++j) {
@@ -3455,7 +3455,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 prev_i = i;
 
                 if (node->op == GGML_OP_NONE && node->extra &&
-                        ggml_cuda_sigmoid_q8_scratch((const ggml_tensor *) node->extra) == node) {
+                        ggml_cuda_unary_mul_q8_scratch((const ggml_tensor *) node->extra) == node) {
                     node->op_params[0] = 0;
                 }
 
@@ -3681,7 +3681,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
 
     if (!enable_graph_optimization) {
         if (!ggml_cuda_fusion_disabled()) {
-            ggml_cuda_sigmoid_q8_add_scratch(cgraph, params);
+            ggml_cuda_unary_mul_q8_add_scratch(cgraph, params);
         }
         return;
     }
